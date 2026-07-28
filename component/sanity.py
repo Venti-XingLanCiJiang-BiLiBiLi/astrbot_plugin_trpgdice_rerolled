@@ -15,6 +15,18 @@ with open(PLUGIN_DIR + "/../data/phobias.json", "r", encoding="utf-8") as f:
 with open(PLUGIN_DIR + "/../data/mania.json", "r", encoding="utf-8") as f:
     manias = json.load(f)["manias"]
 
+def _get_san_value(chara_data: dict) -> int:
+    """
+    从人物卡数据中获取理智值，兼容多种键名。
+    按优先级依次检查：san、SAN、san值、理智、理智值。
+    """
+    for key in ("san", "SAN", "san值", "理智", "理智值"):
+        value = chara_data.get("attributes", {}).get(key)
+        if value is not None:
+            return int(value)
+    return 0
+
+
 def get_insanity_types(key: str):
     """从配置文件中获取疯狂症状类型列表"""
     return get_output_list(f"san.{key}", [])
@@ -22,18 +34,41 @@ def get_insanity_types(key: str):
 def parse_san_loss_formula(formula: str):
     """
     解析 SAN 损失公式，返回成功和失败时的损失表达式。
-    例如 "1d6/1d10" -> ("1d6", "1d10")
-    合法格式：XdY 或 N，两部分以 / 分隔，各部分不超过 20 字符。
+    支持三种格式：
+    - "1d6/1d10" -> ("1d6", "1d10")   标准格式
+    - "1d3 1d9"  -> ("1d3", "1d9")    空格分隔
+    - "1d9"      -> (None, "1d9")      单值（成功不扣）
+    合法格式：XdY 或 N，各部分不超过 20 字符。
+    返回 (success_loss, failure_loss)：
+    - success_loss 为 None 表示成功不损失
+    - 两者均为 None 表示格式无效
     """
     formula = formula.strip()[:50]  # 长度限制
     _LOSS_PART = re.compile(r"^\d{1,4}(?:[dD]\d{1,4})?$")
-    parts = formula.split("/")
-    success_part = parts[0].strip()
-    failure_part = parts[1].strip() if len(parts) > 1 else success_part
-    # 格式校验：每部分必须是纯数字或 XdY
-    if not _LOSS_PART.match(success_part) or not _LOSS_PART.match(failure_part):
-        return None, None   # 调用方检查 None 并报错
-    return success_part, failure_part
+
+    # 尝试 "/" 分隔
+    if "/" in formula:
+        parts = formula.split("/", 1)
+        success_part = parts[0].strip()
+        failure_part = parts[1].strip()
+        if _LOSS_PART.match(success_part) and _LOSS_PART.match(failure_part):
+            return success_part, failure_part
+        return None, None
+
+    # 尝试空格分隔
+    parts = formula.split(None, 1)
+    if len(parts) == 2:
+        success_part = parts[0].strip()
+        failure_part = parts[1].strip()
+        if _LOSS_PART.match(success_part) and _LOSS_PART.match(failure_part):
+            return success_part, failure_part
+        return None, None
+
+    # 单值：成功不扣，失败按此值损失
+    if len(parts) == 1 and _LOSS_PART.match(parts[0].strip()):
+        return None, parts[0].strip()
+
+    return None, None
 
 def roll_loss(loss_expr: str):
     """
@@ -52,18 +87,28 @@ def san_check(chara_data: dict, loss_formula: str):
     """
     进行一次理智检定，返回检定结果和损失值。
     chara_data: 当前人物卡数据（需包含'san'属性）
-    loss_formula: 损失公式，如 "1d6/1d10"
+    loss_formula: 损失公式，如 "1d6/1d10"、"1d3 1d9" 或 "1d9"
     返回：(roll_result, san_value, result_msg, loss, new_san)
     """
-    san_value = chara_data["attributes"].get("san", 0)
+    san_value = _get_san_value(chara_data)
     dice_min = get_config("sanity.dice_range.min", 1)
     dice_max = get_config("sanity.dice_range.max", 100)
     roll_result = random.randint(dice_min, dice_max)
     success_loss, failure_loss = parse_san_loss_formula(loss_formula)
-    if success_loss is None:
+
+    # 格式无效
+    if success_loss is None and failure_loss is None:
         return roll_result, san_value, get_output("san.check.failure"), 0, san_value
 
-    if roll_result <= san_value:
+    # 单值模式：成功不扣
+    if success_loss is None:
+        if roll_result <= san_value:
+            loss = 0
+            result_msg = get_output("san.check.success")
+        else:
+            loss = roll_loss(failure_loss)
+            result_msg = get_output("san.check.failure")
+    elif roll_result <= san_value:
         loss = roll_loss(success_loss)
         result_msg = get_output("san.check.success")
     else:

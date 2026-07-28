@@ -9,8 +9,6 @@
 """
 
 import re
-import random
-import time
 
 from ..component.astrbot_compat import AstrMessageEvent, filter, event_message_type, EventMessageType
 
@@ -77,8 +75,6 @@ class RouterMixin:
                 message_id=message_id
             )
         # ----------------------------------------------------
-
-        random.seed(int(time.time() * 1000))
 
         if not any(message.startswith(prefix) for prefix in self.wakeup_prefix):
             return
@@ -198,7 +194,16 @@ class RouterMixin:
 
         # --- 理智 ---
         elif cmd == "sc":
-            async for result in self.pc_san_check(event, expr_raw if expr_raw else "1d6/1d10"):
+            if not expr_raw:
+                yield event.plain_result(
+                    "💡 理智检定格式: .sc 成功损失/失败损失\n"
+                    "   标准格式: .sc 1d6/1d10\n"
+                    "   空格分隔: .sc 1d3 1d9\n"
+                    "   单值格式: .sc 1d9（成功不扣）\n"
+                    "   默认使用: 1d6/1d10"
+                )
+                return
+            async for result in self.pc_san_check(event, expr_raw):
                 yield result
         elif cmd == "ti":
             async for result in self.pc_temporary_insanity(event):
